@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Large Order</title>
+<script>
+  try { if (localStorage.getItem('largeOrderTheme') === 'light') document.documentElement.dataset.theme = 'light'; } catch (_) {}
+</script>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">Large Order</div>
+  <div class="brand-sub">大挂单 · 大成交 · 中国期货 · 原型</div>
+  <div class="chips" id="paramChips"></div>
+  <div class="spacer"></div>
+  <label class="chip cols">每行 <input id="colsSel" type="number" min="1" max="1000" step="1" required aria-label="每行格数"> 格</label>
+  <label class="chip cols" title="选 1 行则永远不开第二排">行数 <select id="rowsSel" aria-label="行数"><option value="1">1</option><option value="2">2</option></select></label>
+  <span class="pending-chip" id="pendingChip"></span>
+  <button class="tb-btn ghost sim" id="simWallBtn" type="button" title="原型用：生成一个已稳住的大挂单">模拟大挂单</button>
+  <button class="tb-btn ghost sim" id="simTradeBtn" type="button" title="原型用：生成一笔达到弹出倍数的大成交">模拟大成交</button>
+  <button class="tb-btn" id="dataBtn" type="button" title="收盘时可切到模拟数据查看界面">数据</button>
+  <button class="tb-btn" id="soundBtn" type="button" aria-pressed="true">声音 开</button>
+  <button class="tb-btn" id="themeBtn" type="button">白天</button>
+  <button class="tb-btn" id="statsBtn" type="button" title="大成交 / 大挂单提醒之后的结果统计">胜率</button>
+  <button class="tb-btn" id="closeAllBtn" type="button" title="关闭所有未固定面板">全部关闭</button>
+  <span class="conn" id="conn"><i></i><span id="connText">连接中</span></span>
+</header>
+
+
+<div class="main">
+  <aside class="side">
+    <div class="sec-head">品种 <span class="count" id="pCount"></span>
+      <div class="tabs"><button type="button" id="recBtn" aria-pressed="false" title="调试记录：按下开始把大挂单 / 大成交的提醒、判定过程、挂单结束和结算结果写入 data/records/，再按停止" hidden>记录</button><button type="button" id="mainTagBtn" aria-pressed="true" title="主力合约的大单事件是否弹出提醒；关闭后主力的事件只进提醒列表，不弹出、不响。各品种右键面板还可设只期货 / 只期权">主力提醒</button><button type="button" id="pageAlerts" aria-pressed="true" title="本页提醒开关；关闭后只看行情，提醒仍记入列表">提醒 开</button><button type="button" id="followBtn" aria-pressed="false" title="订单流自动跟随最新价；手动滚动时暂停，停手 3 秒后恢复">跟随</button><button type="button" id="volBtn" aria-pressed="false" title="按下后：大挂单 / 大成交的手数还要 ≥ 该合约当日累计成交量 × 0.005 才弹出提醒；不够的只进提醒列表（标静音），不弹出、不响。只影响网页显示，服务端门槛和胜率统计不变">符合成交量</button></div>
+    </div>
+    <form class="picker" id="picker" autocomplete="off">
+      <input id="pickerInput" list="catalogList" placeholder="输入品种代码或名称，如 bu / 沥青" aria-label="添加品种">
+      <datalist id="catalogList"></datalist>
+      <button type="submit">开启</button>
+    </form>
+    <div class="tree" id="tree"></div>
+    <div class="sec-head">提醒 <span class="count" id="aCount"></span>
+      <div class="tabs" role="tablist" id="feedTabs">
+        <button type="button" role="tab" data-f="all" aria-selected="true">全部</button>
+        <button type="button" role="tab" data-f="wall" aria-selected="false">挂单</button>
+        <button type="button" role="tab" data-f="trade" aria-selected="false">成交</button>
+        <button type="button" role="tab" data-f="sweep" aria-selected="false" title="全市场大单：每个品种昨持仓前 5 个期货，手数超过固定门槛">大单</button>
+        <button type="button" role="tab" data-f="unread" aria-selected="false">未读</button>
+      </div>
+    </div>
+    <div class="feed" id="feed"></div>
+  </aside>
+  <div class="order-workspace"><nav class="work-pages" aria-label="行情工作页"><div id="workPages"></div><button type="button" class="tb-btn" id="addPage" title="新增页面" aria-label="新增页面">＋</button><button type="button" id="deletePage">删除</button></nav>  <section class="dock" id="dock" aria-label="订单流面板"></section></div>
+</div>
+
+<div class="help"><kbd>Esc</kbd> 所有面板回到当前价 · 拖面板顶部标签换格 · 两行时拖下边框可竖占两格 · 虚线框为手动查看</div>
+
+<div class="pop stats-pop" id="statsPop">
+  <div class="sp-head"><h4>胜率</h4>
+    <div class="tabs" id="statsRange"><button type="button" data-r="recent" aria-selected="true">近 24 小时</button><button type="button" data-r="all" aria-selected="false">全部</button></div>
+    <button type="button" class="sp-x" id="statsClose" aria-label="关闭">×</button>
+  </div>
+  <div class="sp-body" id="statsBody"></div>
+  <p>按品种统计，期货、期权分开；多 = 主动买 / 买挂单，空 = 主动卖 / 卖挂单。<br>
+  大成交延续：5 秒内顺大单方向走到 +1 个价位（中间价）且没有回弹的比例；延续 = 10 秒内最多顺向几个价位的中位数。<br>
+  大挂单守住：20 秒内没被吃、没被撤的比例；延伸 = 第 20 秒离挂单的距离 − 提醒时的距离（同侧最优价，正数 = 价格被推开）的中位数。<br>
+  样本 ≥ 15 次且比例 ≥ 60% 才显示延续 / 延伸。</p>
+</div>
+
+<div class="pop" id="paramPop">
+  <h4>大挂单</h4>
+  <label>稀疏合约价差（价位，0=不过滤）<input id="pWallSpread" type="number" min="0" step="1"></label>
+  <p>门槛写死，不在这里改（前后胜率才可比）：大挂单 = 今天这个合约所有挂单峰值的 p99（同一价位一次连续出现只计一次）；
+  只在视野内新挂或加量的那一刻判断，本侧 5 档 ≥ 对面 2 倍且该价位 ≥ 对面单档最大 2 倍才提醒，从边缘滑进来的、挪价的不提醒。
+  大成交 = 5 × 今天成交切片最大 1% 的中位数。夜盘 21:00、日盘 09:00 开盘 10 分钟内，或样本不足 200 个时，至少 300 手。</p>
+  <h4>自动收起（分钟，0=不收）</h4>
+  <label>成交提醒的面板<input id="pAutoTrade" type="number" min="0" step="0.5"></label>
+  <label>挂单提醒的面板<input id="pAutoWall" type="number" min="0" step="0.5"></label>
+  <div class="row"><button class="tb-btn ghost" type="button" id="pCancel">取消</button><button class="tb-btn" type="button" id="pSave">保存</button></div>
+</div>
+
+<script>
+  // 默认接实时数据（server.py）；地址带 ?mock 时使用模拟数据
+  document.write(`<script src="${/[?&]mock\b/.test(location.search) ? 'mock.js' : 'live.js'}"><\/script>`);
+</script>
+<script src="app.js"></script>
+</body>
+</html>

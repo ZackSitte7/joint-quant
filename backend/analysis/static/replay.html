@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>挂单回放</title>
+<link rel="stylesheet" href="replay.css">
+</head>
+<body>
+<header>
+  <b class="brand">挂单回放</b>
+  <label>品种 <select id="prefix"><option value="fu">fu</option><option value="bu">bu</option><option value="ag">ag</option></select></label>
+  <label>时段 <select id="tag"></select></label>
+  <label title="期货只显示到这个月份（更远的月份不显示）">期货到 <select id="far"></select></label>
+  <label>期权 <select id="opt"><option value="all">C 和 P</option><option value="C">只看 C</option><option value="P">只看 P</option><option value="none">不显示</option></select></label>
+  <span class="sep"></span>
+  <button id="back" title="后退 0.5 秒（←）">◀</button>
+  <button id="play" title="播放 / 暂停（空格）">播放</button>
+  <button id="fwd" title="前进 0.5 秒（→）">▶</button>
+  <span class="speeds" title="↑ 加快，↓ 减慢"><button data-speed="1" class="on">1×</button><button data-speed="2">2×</button><button data-speed="4">4×</button><button data-speed="10">10×</button><button data-speed="20">20×</button><button data-speed="50">50×</button></span>
+  <b id="clock">--:--:--.---</b>
+  <input id="slider" type="range" min="0" max="1000" value="0">
+  <span id="status"></span>
+</header>
+<section id="board"></section>
+<div id="bottom">
+  <div class="pick">
+    <div class="filters">
+      <select id="wcode"></select>
+      <select id="fate"></select>
+      <select id="birth"></select>
+      <span id="count"></span>
+      <span class="legend">价格格：<i class="lg mark"></i>弹出过的大单 <i class="lg mk2"></i>跟踪中未弹出 <i class="lg lost"></i>移（看不见，默认还在） <i class="lg focus"></i>选中 <i class="lg entry"></i>最佳进场 <i class="lg exit"></i>最远出场</span>
+    </div>
+    <div class="listwrap"><table id="list"><thead><tr><th>#</th><th>时间</th><th>合约</th><th>方向</th><th>价格</th><th>峰值/门槛</th><th>出生</th><th>结局</th><th>存活</th></tr></thead><tbody></tbody></table></div>
+    <div id="detail" class="detail">点一张单开始播放。空格暂停，← → 逐帧，↑ ↓ 加快 / 减慢倍速。订单流可以上下滚动，停手 3 秒后回到最新价，按 Esc 全部立即回到最新价。</div>
+  </div>
+  <div class="logbox">
+    <div class="loghead"><select id="esrc"><option value="replay">回放口径</option><option value="live">实盘记录</option></select><select id="ecode"></select><select id="ecat"></select><span class="hint">点一条跳到那一刻</span></div>
+    <div id="log"></div>
+  </div>
+</div>
+<script src="replay.js"></script>
+</body>
+</html>

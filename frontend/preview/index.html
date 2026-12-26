@@ -1,0 +1,388 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  /><title>Quant · 临期期权</title>
+  <link rel="stylesheet" href="quant.css" />
+  <canvas id="ink" aria-hidden="true"></canvas>
+  <header>
+    <div>
+      <strong>Quant</strong><small>临期期权</small
+      ><span class="push badge">SimNow 模拟盘 · 示例数据</span>
+    </div>
+  </header>
+  <main id="home">
+    <section class="account">
+      <div class="row">
+        <h2>账户明细</h2>
+        <small>模拟账户 · 100086</small><small class="push">人民币 CNY</small>
+      </div>
+      <div class="metrics">
+        <div>
+          <small>账户权益</small><b>1,028,640.00</b
+          ><svg viewBox="0 0 100 46">
+            <defs>
+              <linearGradient id="g" x2="0" y2="1">
+                <stop stop-color="#009e71" stop-opacity=".22" />
+                <stop offset="1" stop-color="#009e71" stop-opacity="0" />
+              </linearGradient>
+            </defs>
+            <path
+              fill="url(#g)"
+              d="M0 35L9 31 16 34 26 22 33 26 40 19 49 23 60 11 68 17 78 13 84 16 99 3V46H0Z"
+            />
+            <path
+              fill="none"
+              stroke="#009e71"
+              stroke-width="2"
+              d="M0 35L9 31 16 34 26 22 33 26 40 19 49 23 60 11 68 17 78 13 84 16 99 3"
+            />
+          </svg>
+        </div>
+        <div><small>可用资金</small><b>902,160.00</b></div>
+        <div><small>占用保证金</small><b>126,480.00</b></div>
+        <div><small>当日盈亏</small><b class="green">+3,260.00</b></div>
+        <div><small>风险度</small><b>12.30%</b></div>
+      </div>
+    </section>
+    <section class="split">
+      <div class="box">
+        <div class="row">
+          <h2>到期日历</h2>
+          <div class="controls push">
+            <button id="prev" aria-label="上月">‹</button><b id="month"></b
+            ><button id="next" aria-label="下月">›</button>
+          </div>
+          <button id="now">今天</button>
+        </div>
+        <div class="grid" id="days"></div>
+        <div class="legend">
+          <span>今天</span><span>有期权到期 · 数字为合约数</span>
+        </div>
+      </div>
+      <div class="box">
+        <div class="row">
+          <h2 id="date"></h2>
+          <span class="badge" id="count"></span
+          ><small class="push">到期合约</small>
+        </div>
+        <nav class="tabs" id="filters"></nav>
+        <div id="list"></div>
+      </div>
+    </section>
+  </main>
+  <main id="detail" hidden>
+    <section id="chart">
+      <nav>
+        <button id="back">‹ 返回日历</button>
+        <h2 id="name"></h2>
+        <small id="code"></small><span class="push"></span
+        ><button id="k">K 线</button><button id="v">虚值</button
+        ><select id="period" aria-label="周期">
+          <option value="1">1 分钟</option>
+          <option value="5" selected>5 分钟</option>
+          <option value="15">15 分钟</option>
+        </select>
+      </nav>
+      <div id="quote"></div>
+      <canvas id="plot"></canvas><small id="note"></small>
+    </section>
+  </main>
+  <script>
+    const $ = (id) => document.getElementById(id),
+      today = new Date(),
+      base = new Date(today.getFullYear(), today.getMonth(), 1),
+      products = [
+        ["沪银", "ag", 9800, 100],
+        ["沪铜", "cu", 81000, 1000],
+        ["沪金", "au", 960, 8],
+        ["螺纹钢", "rb", 3400, 50],
+        ["豆粕", "m", 3000, 50],
+        ["白糖", "SR", 5800, 100],
+        ["铁矿石", "i", 800, 10],
+        ["橡胶", "ru", 16000, 250],
+      ];
+    let offset = 0,
+      day,
+      events,
+      filter = 0,
+      contracts,
+      current,
+      mode,
+      scroll;
+    function calendar(d) {
+      let m = new Date(base.getFullYear(), base.getMonth() + offset, 1),
+        n = new Date(m.getFullYear(), m.getMonth() + 1, 0).getDate(),
+        start = (m.getDay() + 6) % 7;
+      events = {};
+      for (let j = 0; j < n; j++) {
+        let w = (j + start) % 7;
+        if (
+          w < 5 &&
+          [2, 4, 8, 11, 15, 17, 21, 23, 24, 25, 28, 30].includes(j + 1)
+        )
+          events[j + 1] = [12, 24, 36, 48][(j + m.getMonth()) % 4];
+      }
+      day =
+        d ??
+        Object.keys(events)
+          .map(Number)
+          .find((x) => offset || x >= today.getDate()) ??
+        +Object.keys(events).pop();
+      $("month").textContent =
+        m.getFullYear() + " 年 " + (m.getMonth() + 1) + " 月";
+      $("days").innerHTML =
+        Array.from("一二三四五六日", (x) => "<small>" + x + "</small>").join(
+          "",
+        ) +
+        Array.from({ length: 42 }, (_, j) => {
+          let x = j - start + 1;
+          return x < 1 || x > n
+            ? "<div></div>"
+            : '<button class="' +
+                (events[x] ? "has " : "") +
+                (x === day ? "active " : "") +
+                (!offset && x === today.getDate() ? "today" : "") +
+                '" onclick="calendar(' +
+                x +
+                ')">' +
+                x +
+                (events[x] ? "<span>" + events[x] + " 份</span>" : "") +
+                "</button>";
+        }).join("");
+      $("date").textContent = m.getMonth() + 1 + " 月 " + day + " 日";
+      $("count").textContent = (events[day] || 0) + " 份";
+      let exp = new Date(m.getFullYear(), m.getMonth() + 1, 1),
+        ym =
+          String(exp.getFullYear()).slice(-2) +
+          String(exp.getMonth() + 1).padStart(2, "0");
+      contracts = Array.from({ length: events[day] || 0 }, (_, j) => {
+        let [title, s, p, t] = products[(Math.floor(j / 6) + day + 1) % 8],
+          call = j % 2 === 0,
+          strike = p + (call ? 1 : -1) * t * (1 + Math.floor((j % 6) / 2)),
+          price = +(
+            t *
+            (1.3 - ((j >> 1) % 3) * 0.35 + Math.sin(j + day) * 0.12)
+          ).toFixed(2);
+        return {
+          title,
+          call,
+          strike,
+          price,
+          symbol:
+            s + (s === "SR" ? ym.slice(1) : ym) + (call ? "C" : "P") + strike,
+        };
+      });
+      show(0);
+    }
+    function show(f) {
+      filter = f;
+      $("filters").innerHTML = ["全部", "看涨", "看跌"]
+        .map(
+          (x, j) =>
+            '<button class="' +
+            (j === f ? "active" : "") +
+            '" onclick="show(' +
+            j +
+            ')">' +
+            x +
+            "</button>",
+        )
+        .join("");
+      let l = $("list");
+      l.innerHTML = contracts.length
+        ? "<table><thead><tr><th>合约</th><th>类型</th><th>行权价</th><th>最新价</th><th>时间价值</th><th></th></tr></thead><tbody>" +
+          contracts
+            .map((c, j) =>
+              f && f !== (c.call ? 1 : 2)
+                ? ""
+                : '<tr tabindex="0" onkeydown="if(event.key===\'Enter\')openChart(' +
+                  j +
+                  ')" onclick="openChart(' +
+                  j +
+                  ')"><td><b>' +
+                  c.title +
+                  "</b><small>" +
+                  c.symbol +
+                  "</small></td><td>" +
+                  (c.call ? "<i>看涨</i>" : '<i class="put">看跌</i>') +
+                  "</td><td>" +
+                  c.strike +
+                  "</td><td>" +
+                  c.price.toFixed(2) +
+                  "</td><td>" +
+                  c.price.toFixed(2) +
+                  "</td><td>›</td></tr>",
+            )
+            .join("") +
+          "</tbody></table>"
+        : '<div id="empty">当日无到期合约</div>';
+      l.scrollTop = 0;
+      if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        const rise = (el, delay) =>
+          el.animate(
+            [
+              { opacity: 0, transform: "translateY(18px)" },
+              { opacity: 1, transform: "translateY(0)" },
+            ],
+            {
+              duration: 450,
+              delay,
+              fill: "backwards",
+              easing: "cubic-bezier(.16,1,.3,1)",
+            },
+          );
+        rise($("date"), 0);
+        [...l.querySelectorAll("tbody tr, #empty")]
+          .slice(0, 16)
+          .forEach((el, i) => rise(el, i * 24));
+      }
+    }
+    $("prev").onclick = () => {
+      offset--;
+      calendar();
+    };
+    $("next").onclick = () => {
+      offset++;
+      calendar();
+    };
+    $("now").onclick = () => {
+      offset = 0;
+      calendar(today.getDate());
+    };
+    calendar();
+  </script>
+  <script>
+    function openChart(j) {
+      current = contracts[j];
+      scroll = window.scrollY;
+      $("home").hidden = true;
+      $("detail").hidden = false;
+      $("name").textContent =
+        current.title + " · " + (current.call ? "看涨" : "看跌");
+      $("code").textContent =
+        current.symbol + "　" + $("date").textContent + "到期";
+      window.scrollTo(0, 0);
+      switchMode("k");
+    }
+    function switchMode(m) {
+      mode = m;
+      for (let id of ["k", "v"]) $(id).className = id === m ? "active" : "";
+      $("note").textContent =
+        m === "v"
+          ? "虚值 · 时间价值 = 期权价格 − 内在价值。本示例合约处于虚值状态，时间价值等于期权价格。"
+          : "期权价格 · 鼠标移入查看开、高、低、收。";
+      draw();
+    }
+    $("k").onclick = () => switchMode("k");
+    $("v").onclick = () => switchMode("v");
+    $("back").onclick = () => {
+      $("detail").hidden = true;
+      $("home").hidden = false;
+      window.scrollTo(0, scroll);
+    };
+    let canvas = $("plot");
+    function draw(mouse) {
+      if ($("detail").hidden) return;
+      let w = canvas.clientWidth,
+        h = canvas.clientHeight,
+        r = devicePixelRatio,
+        ctx = canvas.getContext("2d"),
+        step = +$("period").value,
+        N = 225 / step,
+        dx = (w - 80) / N,
+        seed = current.strike + day + step + Math.round(current.price * 10),
+        rand = () => (seed = (seed * 16807) % 2147483647) / 2147483647,
+        p = current.price,
+        a = [];
+      canvas.width = w * r;
+      canvas.height = h * r;
+      ctx.scale(r, r);
+      for (let j = N - 1; j >= 0; j--) {
+        let c = p,
+          s = current.price * Math.sqrt(step) * 0.026,
+          o = Math.max(current.price * 0.15, c + s * (rand() - 0.41) * 2),
+          t =
+            j * step +
+            540 +
+            (j * step >= 75 ? 15 : 0) +
+            (j * step >= 135 ? 120 : 0);
+        a.unshift({
+          o,
+          c,
+          hi: Math.max(o, c) + rand() * s,
+          lo: Math.max(0, Math.min(o, c) - rand() * s),
+          time: Math.floor(t / 60) + ":" + String(t % 60).padStart(2, "0"),
+        });
+        p = o;
+      }
+      let max = Math.max(...a.map((b) => b.hi)) * 1.05,
+        min = Math.min(...a.map((b) => b.lo)) * 0.93,
+        Y = (v) => 20 + ((max - v) / (max - min)) * (h - 60),
+        X = (j) => 10 + (j + 0.5) * dx;
+      function line(x, y, u, v, color) {
+        ctx.strokeStyle = color;
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        ctx.lineTo(u, v);
+        ctx.stroke();
+      }
+      ctx.font = "12px Arial";
+      ctx.fillStyle = "#acaeae";
+      for (let j = 0; j <= 8; j++) {
+        let v = min + ((max - min) * j) / 8;
+        line(0, Y(v), w - 62, Y(v), "#303234");
+        ctx.fillText(v.toFixed(2), w - 57, Y(v) + 4);
+      }
+      a.forEach((b, j) => {
+        let x = X(j),
+          color = b.c >= b.o ? "#e1e2dd" : "#d35951";
+        if (j % Math.ceil(78 / dx) === 0) {
+          line(x, 0, x, h - 36, "#282a2b");
+          ctx.fillStyle = "#acaeae";
+          ctx.fillText(b.time, x - 9, h - 12);
+        }
+        if (mode === "k") {
+          line(x, Y(b.hi), x, Y(b.lo), color);
+          ctx.fillStyle = color;
+          ctx.fillRect(
+            x - dx * 0.33,
+            Y(Math.max(b.o, b.c)),
+            dx * 0.66,
+            Math.max(1, Math.abs(Y(b.c) - Y(b.o))),
+          );
+        } else if (j) {
+          ctx.lineWidth = 2;
+          line(X(j - 1), Y(a[j - 1].c), x, Y(b.c), "#dddcd5");
+          ctx.lineWidth = 1;
+        }
+      });
+      ctx.setLineDash([4, 4]);
+      line(0, Y(current.price), w - 60, Y(current.price), "#bf554c");
+      ctx.fillStyle = "#9e332d";
+      ctx.fillRect(w - 61, Y(current.price) - 10, 61, 20);
+      ctx.fillStyle = "white";
+      ctx.fillText(current.price.toFixed(2), w - 56, Y(current.price) + 4);
+      let j = mouse
+          ? Math.min(N - 1, Math.max(0, Math.floor((mouse.offsetX - 10) / dx)))
+          : N - 1,
+        b = a[j];
+      if (mouse) {
+        line(X(j), 0, X(j), h - 35, "#788399");
+        line(0, mouse.offsetY, w - 62, mouse.offsetY, "#788399");
+      }
+      $("quote").textContent =
+        b.time +
+        "　" +
+        (mode === "v"
+          ? "时间价值 " + b.c.toFixed(2)
+          : ["开", "高", "低", "收"]
+              .map((s, i) => s + " " + [b.o, b.hi, b.lo, b.c][i].toFixed(2))
+              .join("　"));
+    }
+    canvas.onmousemove = draw;
+    canvas.onmouseleave = $("period").onchange = window.onresize = () => draw();
+  </script>
+  <script src="ink.js"></script>
+</html>

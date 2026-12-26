@@ -1,0 +1,14 @@
+.venv/
+.env
+.local/
+runtime/
+data/
+__pycache__/
+.pytest_cache/
+*.dpapi
+*.log
+*.key
+*.dll
+*.exe
+*.obj
+*.zip
