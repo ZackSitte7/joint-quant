@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<title>PX 期权双卖策略历史回测与归零分析</title>
+<style>
+body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;margin:0;background:#f8fafc;color:#0f172a}
+main{max-width:1080px;margin:0 auto;padding:28px 20px 60px}
+h1{font-size:24px;margin:0 0 6px} h2{font-size:18px;margin:34px 0 10px;border-left:4px solid #2563eb;padding-left:8px}
+.sub{color:#64748b;font-size:13px}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;margin:18px 0}
+.card{background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:12px 14px}
+.card b{display:block;font-size:22px;color:#0f172a} .card span{font-size:12px;color:#64748b}
+.chip{display:inline-flex;gap:6px;align-items:center;background:#fff;border:1px solid #e2e8f0;border-radius:999px;padding:4px 12px;margin:3px 4px 3px 0;font-size:13px}
+.chip span{color:#2563eb;font-weight:600}
+table{border-collapse:collapse;width:100%;font-size:12.5px;background:#fff}
+th,td{border:1px solid #e2e8f0;padding:5px 7px;text-align:center;white-space:nowrap}
+th{background:#f1f5f9;position:sticky;top:0} .wrap{overflow-x:auto;border-radius:8px;border:1px solid #e2e8f0}
+.note{background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:12px 16px;font-size:13px;line-height:1.7}
+ul{font-size:13.5px;line-height:1.8} code{background:#eef2ff;padding:1px 5px;border-radius:4px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px} @media(max-width:820px){.grid2{grid-template-columns:1fr}}
+</style></head><body><main>
+<h1>PX 期权“双卖”策略历史回测与“归零”情形分析</h1>
+<div class="sub">标的：郑商所对二甲苯（CZCE.PX）期权 · 周期：PX405–PX702（2024-03-27 至 2026-12-29） · 数据：天勤 TqSdk 1 分钟 K 线 · 生成时间：2026-12-27 23:25（北京时间）</div>
+
+<div class="cards">
+<div class="card"><span>回测周期（成功开仓 / 已到期）</span><b>34 / 33</b></div>
+<div class="card"><span>策略 实盘估算平均收益</span><b style="color:#65a30d">6.53%</b></div>
+<div class="card"><span>策略 胜率</span><b>33.3%</b></div>
+<div class="card"><span>策略 累计（点数 / 元每组）</span><b>215.5 / 1078</b></div>
+<div class="card"><span>持有到期 平均 / 胜率</span><b style="color:#65a30d">21.54% / 60.6%</b></div>
+<div class="card"><span>“单腿归零”(=0) 触发</span><b style="color:#dc2626">0</b></div>
+</div>
+
+<h2>一、结论摘要</h2>
+<div class="note">
+<ol>
+<li><b>“单腿归零”规则在 PX 期权上实际不会触发。</b>PX 期权最小变动价位 0.5 元/吨，全部历史 1 分钟数据中卖腿最低价 = 0.5，从未出现 0；代码里 <code>min(prices) == 0</code> 的“单腿归零”条件 0 次命中。实盘报价的 <code>last_price</code> 同样以 0.5 为底，或在无成交时为 NaN（<code>valid_last</code> 直接跳过），所以“归零”在系统里表现为<b>价格触底 0.5</b>。</li>
+<li><b>实际退出以“阶段回撤”为主：</b><div class="chip"><b>阶段回撤</b><span>20</span></div><div class="chip"><b>止盈</b><span>7</span></div><div class="chip"><b>止损</b><span>5</span></div><div class="chip"><b>到期未触发</b><span>1</span></div>。触底 0.5 的周期共 3 个，其中 3 个触底时 pct 已达 stage 2（≥30%）；但规则不会因触底而平仓，而是继续持有等待另一腿回落/反弹，最终结果分化明显（见第五节）。另有 1 个周期全程未触发任何规则：PX412 的卖出看跌腿 4 天零成交、<code>last</code> 停在 71 不再更新，风控“看不见”亏损，最终持有到期被行权，按标的到期价计亏损 -115.83%。</li>
+<li><b>策略 vs 持有到期：</b>按实盘估算（开仓价=09:00 收盘−0.5/腿，平仓价=触发后下一根有成交 K 线收盘+0.5/腿），策略平均 6.53%（中位 -2.39%，胜率 33.3%），持有到期平均 21.54%（胜率 60.6%）；规则平仓显著降低了尾部亏损（触发退出最差 -58.75%，持有到期最差 -184.36%），但“阶段回撤”也多次把 ≥30% 的浮盈回吐到 ≤0 才离场。</li>
+<li><b>反事实：</b>若把“单腿归零”改为“任一腿价格 ≤0.5 即平仓”，平均收益变为 11.23%（胜率 39.4%），与现行规则相比更高（现行 6.53%）。</li>
+</ol>
+</div>
+
+<h2>二、策略规则（复刻自仓库代码）</h2>
+<div class="note">
+<ul>
+<li><b>开仓时间</b>：到期日前第 3 个交易日 09:00（郑商所 09:00，中金所 09:30）；到期日不开新仓。<code>strategies/expiry_options/entry.py</code></li>
+<li><b>选腿</b>：标的价 S = 期货最新价；看涨选 <code>行权价 &gt; S</code>、看跌选 <code>行权价 &lt; S</code>，权利金 <code>10 &lt; price &lt; 100</code>，各取<b>权利金最大（最接近 100）</b>的一档；两腿都存在才开仓。<code>selection.py</code></li>
+<li><b>成交</b>：两腿各卖开 1 手，限价=买一价（实盘）；回测用 09:00 分钟收盘 − 0.5 近似买一价。</li>
+<li><b>风控</b>（<code>risk.py</code>，<code>pct = 100×(入场权利金−当前价之和)/入场权利金</code>）：
+ ① <code>min(prices) == 0</code> → 单腿归零；② <code>pct ≥ 80%</code> → 止盈；③ <code>pct ≤ −50%</code> → 止损；
+ ④ 阶段回撤：<code>pct</code> 曾 ≥10% 记为 stage 1，回落到 ≤2% 平仓；曾 ≥30% 记为 stage 2，回落到 ≤0% 平仓（stage 只升不降）。
+ 平仓=两腿买平，限价=卖一价（实盘）；回测用触发后一根 1 分钟收盘 + 0.5 近似卖一价。</li>
+<li><b>到期</b>：未触发任何条件的持仓持有至到期，按标的到期日收盘价计内在价值（<code>expiry_pct</code>）。</li>
+</ul>
+</div>
+
+<h2>三、数据与方法</h2>
+<div class="note">
+<ul>
+<li>数据源：天勤 TqSdk（项目部署包内的天勤账号），<code>get_kline_serial</code> 1 分钟 K 线（含夜盘），覆盖 PX405–PX702 共 34 个周期（PX702 持仓中，其余 33 个已到期）；到期日历取标的期货日线交易日，PX702 按项目 <code>business_day</code> 规则计算。</li>
+<li>标的价 S：优先取期货 1 分钟 09:00 收盘；早期合约期货 1 分钟数据不覆盖开仓日时，用同一时刻近 ATM 看涨/看跌期权平价 <code>F = K + C − P</code> 估算（误差约 0.1–0.3%）。</li>
+<li>开仓腿选择与实盘一致：09:00 分钟收盘价（=该分钟最后成交价）代入 <code>choose()</code> 规则。实盘预览还要求报价 8 秒内新鲜；历史数据无法复现盘口刷新，故仅用成交价近似。</li>
+<li>平仓触发用分钟收盘（≈实盘 <code>last</code>）；实盘成交价用卖一价，回测取<b>触发后下一根有成交且价格正常的 K 线收盘 + 0.5/腿</b>（规避如 PX408 的 1 手异常成交价 621.5 造成的假触发/假亏损）。表中同时给出规则口径 <code>trigger_pct</code>。</li>
+<li>局限：样本仅 33 个已到期周期；1 分钟粒度无法还原盘口买卖一价与盘中瞬时触发顺序；未计手续费；到期日流动性与行权结算做了简化（如 PX412 的 0 成交腿无法确定实盘能否成交）。</li>
+</ul>
+</div>
+
+<h2>四、逐周期回测结果</h2>
+<div class="wrap"><table>
+<thead><tr><th>系列</th><th>到期日</th><th>开仓日</th><th>标的 S</th><th>卖开 C（行权/价格）</th><th>卖开 P（行权/价格）</th><th>权利金合计</th><th>触发（时间 @ pct）</th><th>实盘估算收益</th><th>持有到期</th><th>卖腿触底 0.5</th></tr></thead>
+<tbody>
+<tr><td><b>PX405</b></td><td>2024-03-27</td><td>2024-03-22</td><td>8328.5</td><td>8400 / 35.5</td><td>8300 / 52.0</td><td>87.5</td><td>止盈 03-27 14:49 @ 80.00%</td><td>78.61%</td><td>65.71%</td><td>03-27 09:05 put腿 0.5 (pct 32.0%)</td></tr>
+<tr><td><b>PX406</b></td><td>2024-04-26</td><td>2024-04-23</td><td>8504.0</td><td>8600 / 46.5</td><td>8500 / 68.5</td><td>115.0</td><td>阶段回撤 04-25 10:10 @ -2.61%</td><td>-4.39%</td><td>7.83%</td><td>04-25 09:21 call腿 0.5 (pct 37.39%)</td></tr>
+<tr><td><b>PX407</b></td><td>2024-05-29</td><td>2024-05-24</td><td>8341.5</td><td>8400 / 49.5</td><td>8100 / 65.0</td><td>114.5</td><td>止盈 05-29 13:36 @ 84.72%</td><td>83.70%</td><td>100.00%</td><td>—</td></tr>
+<tr><td><b>PX408</b></td><td>2024-06-26</td><td>2024-06-21</td><td>8597.5</td><td>8600 / 67.5</td><td>8500 / 67.5</td><td>135.0</td><td>止损 06-25 14:12 @ -367.04% ⚠异常价</td><td>62.31%</td><td>100.00%</td><td>—</td></tr>
+<tr><td><b>PX409</b></td><td>2024-07-29</td><td>2024-07-24</td><td>8303.5</td><td>8400 / 11.0</td><td>8300 / 40.0</td><td>51.0</td><td>阶段回撤 07-24 13:50 @ -2.94%</td><td>-7.00%</td><td>80.39%</td><td>—</td></tr>
+<tr><td><b>PX410</b></td><td>2024-08-28</td><td>2024-08-23</td><td>7643.0</td><td>7700 / 50.0</td><td>7500 / 26.0</td><td>76.0</td><td>阶段回撤 08-23 10:01 @ -3.95%</td><td>-6.67%</td><td>100.00%</td><td>—</td></tr>
+<tr><td><b>PX411</b></td><td>2024-09-26</td><td>2024-09-23</td><td>6708.5</td><td>6800 / 75.5</td><td>6700 / 50.5</td><td>126.0</td><td>阶段回撤 09-24 11:21 @ -5.56%</td><td>-7.20%</td><td>66.67%</td><td>—</td></tr>
+<tr><td><b>PX412</b></td><td>2024-10-29</td><td>2024-10-24</td><td>7101.5</td><td>7300 / 68.0</td><td>7100 / 71.0</td><td>139.0</td><td>到期未触发 10-29 14:59 @ 48.56%</td><td>-115.83%</td><td>-115.83%</td><td>10-28 09:07 call腿 0.5 (pct 48.56%)</td></tr>
+<tr><td><b>PX501</b></td><td>2024-11-27</td><td>2024-11-22</td><td>6851.5</td><td>6900 / 35.5</td><td>6800 / 28.5</td><td>64.0</td><td>阶段回撤 11-22 13:31 @ 0.78%</td><td>-2.38%</td><td>90.62%</td><td>—</td></tr>
+<tr><td><b>PX502</b></td><td>2024-12-27</td><td>2024-12-24</td><td>6859.5</td><td>6900 / 51.0</td><td>6800 / 14.5</td><td>65.5</td><td>止盈 12-26 22:25 @ 80.15%</td><td>78.29%</td><td>-43.51%</td><td>—</td></tr>
+<tr><td><b>PX503</b></td><td>2025-01-23</td><td>2025-01-20</td><td>7423.5</td><td>7700 / 33.0</td><td>6700 / 85.5</td><td>118.5</td><td>止盈 01-21 13:42 @ 96.20%</td><td>95.32%</td><td>100.00%</td><td>—</td></tr>
+<tr><td><b>PX504</b></td><td>2025-02-26</td><td>2025-02-21</td><td>7269.0</td><td>7300 / 48.0</td><td>6700 / 30.5</td><td>78.5</td><td>止盈 02-24 21:34 @ 97.45%</td><td>96.13%</td><td>100.00%</td><td>—</td></tr>
+<tr><td><b>PX505</b></td><td>2025-03-27</td><td>2025-03-24</td><td>6858.5</td><td>6900 / 33.5</td><td>6800 / 27.0</td><td>60.5</td><td>阶段回撤 03-25 09:01 @ -4.13%</td><td>-7.56%</td><td>-12.40%</td><td>—</td></tr>
+<tr><td><b>PX506</b></td><td>2025-04-28</td><td>2025-04-23</td><td>6122.0</td><td>6200 / 30.0</td><td>6100 / 68.0</td><td>98.0</td><td>阶段回撤 04-23 22:06 @ -14.29%</td><td>-16.49%</td><td>-14.29%</td><td>—</td></tr>
+<tr><td><b>PX507</b></td><td>2025-05-28</td><td>2025-05-23</td><td>6773.5</td><td>6800 / 71.5</td><td>6700 / 55.5</td><td>127.0</td><td>阶段回撤 05-23 13:30 @ -1.57%</td><td>-3.17%</td><td>100.00%</td><td>—</td></tr>
+<tr><td><b>PX508</b></td><td>2025-06-26</td><td>2025-06-23</td><td>7193.5</td><td>7400 / 71.5</td><td>7100 / 34.0</td><td>105.5</td><td>阶段回撤 06-23 10:14 @ -0.47%</td><td>-2.39%</td><td>-184.36%</td><td>—</td></tr>
+<tr><td><b>PX509</b></td><td>2025-07-29</td><td>2025-07-24</td><td>6889.0</td><td>6900 / 92.0</td><td>6800 / 42.5</td><td>134.5</td><td>阶段回撤 07-24 11:17 @ 1.12%</td><td>-0.37%</td><td>68.77%</td><td>—</td></tr>
+<tr><td><b>PX510</b></td><td>2025-08-27</td><td>2025-08-22</td><td>7006.5</td><td>7100 / 43.5</td><td>7000 / 69.5</td><td>113.0</td><td>阶段回撤 08-22 10:47 @ 1.77%</td><td>0.00%</td><td>66.37%</td><td>—</td></tr>
+<tr><td><b>PX511</b></td><td>2025-09-26</td><td>2025-09-23</td><td>6552.5</td><td>6600 / 31.0</td><td>6500 / 24.5</td><td>55.5</td><td>阶段回撤 09-25 10:04 @ -6.31%</td><td>-10.09%</td><td>-0.90%</td><td>—</td></tr>
+<tr><td><b>PX512</b></td><td>2025-10-29</td><td>2025-10-24</td><td>6540.0</td><td>6600 / 30.0</td><td>6500 / 38.0</td><td>68.0</td><td>阶段回撤 10-27 14:15 @ -5.15%</td><td>-8.21%</td><td>-2.94%</td><td>—</td></tr>
+<tr><td><b>PX601</b></td><td>2025-11-26</td><td>2025-11-21</td><td>6795.0</td><td>6800 / 68.0</td><td>6700 / 29.0</td><td>97.0</td><td>止盈 11-25 22:13 @ 81.44%</td><td>80.21%</td><td>100.00%</td><td>—</td></tr>
+<tr><td><b>PX602</b></td><td>2025-12-29</td><td>2025-12-24</td><td>7311.5</td><td>7400 / 43.0</td><td>7300 / 68.5</td><td>111.5</td><td>阶段回撤 12-25 21:01 @ -18.39%</td><td>-20.36%</td><td>40.81%</td><td>—</td></tr>
+<tr><td><b>PX603</b></td><td>2026-01-28</td><td>2026-01-23</td><td>7396.0</td><td>7400 / 82.0</td><td>7300 / 45.5</td><td>127.5</td><td>阶段回撤 01-26 09:04 @ 0.00%</td><td>-1.58%</td><td>100.00%</td><td>—</td></tr>
+<tr><td><b>PX604</b></td><td>2026-02-25</td><td>2026-02-12</td><td>7359.0</td><td>7500 / 80.0</td><td>7300 / 91.5</td><td>171.5</td><td>止盈 02-24 14:33 @ 81.05%</td><td>80.35%</td><td>100.00%</td><td>—</td></tr>
+<tr><td><b>PX605</b></td><td>2026-03-27</td><td>2026-03-24</td><td>9807.5</td><td>10800 / 98.0</td><td>9400 / 98.0</td><td>196.0</td><td>阶段回撤 03-24 10:06 @ 1.28%</td><td>0.26%</td><td>100.00%</td><td>—</td></tr>
+<tr><td><b>PX606</b></td><td>2026-04-28</td><td>2026-04-23</td><td>9353.0</td><td>9600 / 80.0</td><td>9200 / 98.0</td><td>178.0</td><td>阶段回撤 04-23 10:54 @ 1.40%</td><td>0.28%</td><td>-35.96%</td><td>—</td></tr>
+<tr><td><b>PX607</b></td><td>2026-05-27</td><td>2026-05-22</td><td>9016.5</td><td>9100 / 83.0</td><td>8900 / 67.0</td><td>150.0</td><td>止损 05-22 09:40 @ -51.00%</td><td>-52.68%</td><td>-122.67%</td><td>—</td></tr>
+<tr><td><b>PX608</b></td><td>2026-06-26</td><td>2026-06-23</td><td>8077.0</td><td>8100 / 90.0</td><td>8000 / 72.0</td><td>162.0</td><td>阶段回撤 06-24 09:00 @ 1.54%</td><td>0.31%</td><td>-164.20%</td><td>—</td></tr>
+<tr><td><b>PX609</b></td><td>2026-07-29</td><td>2026-07-24</td><td>8528.0</td><td>8700 / 75.0</td><td>8400 / 77.5</td><td>152.5</td><td>止损 07-24 21:00 @ -57.05%</td><td>-58.75%</td><td>-163.61%</td><td>—</td></tr>
+<tr><td><b>PX610</b></td><td>2026-08-27</td><td>2026-08-24</td><td>8262.0</td><td>8300 / 80.0</td><td>8200 / 66.0</td><td>146.0</td><td>止损 08-25 09:41 @ -53.08%</td><td>-54.83%</td><td>-30.14%</td><td>—</td></tr>
+<tr><td><b>PX611</b></td><td>2026-09-28</td><td>2026-09-22</td><td>9225.0</td><td>9500 / 64.5</td><td>9000 / 73.0</td><td>137.5</td><td>阶段回撤 09-23 10:54 @ -4.73%</td><td>-6.23%</td><td>100.00%</td><td>—</td></tr>
+<tr><td><b>PX612</b></td><td>2026-10-28</td><td>2026-10-23</td><td>9367.5</td><td>9500 / 94.0</td><td>9300 / 96.0</td><td>190.0</td><td>止损 10-23 21:16 @ -52.37%</td><td>-53.70%</td><td>-72.63%</td><td>—</td></tr>
+<tr><td><b>PX701</b></td><td>2026-11-26</td><td>2026-11-23</td><td>8094.0</td><td>8300 / 62.5</td><td>7900 / 75.5</td><td>138.0</td><td>阶段回撤 11-23 09:26 @ 1.09%</td><td>-0.36%</td><td>86.96%</td><td>—</td></tr>
+<tr><td><b>PX702</b></td><td>2026-12-29</td><td>2026-12-24</td><td>8198.0</td><td>8300 / 56.5</td><td>8100 / 54.5</td><td>111.0</td><td>持仓中（截至 12-25 22:59）</td><td>24.77%</td><td>—%</td><td>—</td></tr>
+</tbody></table></div>
+
+<h2>五、“归零”专题</h2>
+<div class="note">
+<b>事实核查：</b>全部样本 1 分钟 K 线中，卖出腿最低收盘价 = 0.5（=最小变动价位 0.5），出现 0 的 K 线 0 根；“单腿归零”(<code>min(prices)==0</code>) 触发 0 次。若按“价格触底 0.5”理解“归零”，共有 3 个周期在持仓期间发生过。
+</div>
+<br>
+<div class="wrap"><table>
+<thead><tr><th>系列</th><th>到期日</th><th>首次触底时间</th><th>触底腿</th><th>另一腿当时价格</th><th>触底时 pct</th><th>策略实际退出</th><th>持有到期</th><th>反事实：≤0.5 即平仓</th></tr></thead>
+<tbody><tr><td><b>PX405</b></td><td>2024-03-27</td><td>2024-03-27 09:05:00+08:00</td><td>看跌腿</td><td>59.0</td><td>32.0%</td><td>止盈 @ 80.00%</td><td>65.71%</td><td>单腿归零 @ 32.00% → 30.06%</td></tr><tr><td><b>PX406</b></td><td>2024-04-26</td><td>2024-04-25 09:21:00+08:00</td><td>看涨腿</td><td>71.5</td><td>37.39%</td><td>阶段回撤 @ -2.61%</td><td>7.83%</td><td>单腿归零 @ 37.39% → 35.96%</td></tr><tr><td><b>PX412</b></td><td>2024-10-29</td><td>2024-10-28 09:07:00+08:00</td><td>看涨腿</td><td>71.0</td><td>48.56%</td><td>— @ —%</td><td>-115.83%</td><td>单腿归零 @ 48.56% → 47.46%</td></tr></tbody></table></div>
+
+<h2>六、图表</h2>
+<div class="note" style="padding:10px 16px">
+<div style="font-size:13px;color:#475569;margin-bottom:4px">各周期“实盘估算收益”（绿=止盈/正收益，橙/红=亏损；悬停看详情）</div>
+<svg viewBox="0 0 900 320" width="100%" style="max-width:900px"><line x1="0" y1="160.0" x2="900" y2="160.0" stroke="#94a3b8"/><rect x="3.3" y="71.8" width="20.7" height="88.2" fill="#16a34a" rx="2"><title>PX405 78.61% 止盈</title></rect><text x="13.6" y="308" font-size="9" text-anchor="end" transform="rotate(-50 13.6 308)" fill="#555">PX405</text><rect x="30.5" y="160.0" width="20.7" height="4.9" fill="#d97706" rx="2"><title>PX406 -4.39% 阶段回撤</title></rect><text x="40.9" y="308" font-size="9" text-anchor="end" transform="rotate(-50 40.9 308)" fill="#555">PX406</text><rect x="57.8" y="66.1" width="20.7" height="93.9" fill="#16a34a" rx="2"><title>PX407 83.70% 止盈</title></rect><text x="68.2" y="308" font-size="9" text-anchor="end" transform="rotate(-50 68.2 308)" fill="#555">PX407</text><rect x="85.1" y="90.1" width="20.7" height="69.9" fill="#16a34a" rx="2"><title>PX408 62.31% 止损</title></rect><text x="95.5" y="308" font-size="9" text-anchor="end" transform="rotate(-50 95.5 308)" fill="#555">PX408</text><rect x="112.4" y="160.0" width="20.7" height="7.9" fill="#d97706" rx="2"><title>PX409 -7.00% 阶段回撤</title></rect><text x="122.7" y="308" font-size="9" text-anchor="end" transform="rotate(-50 122.7 308)" fill="#555">PX409</text><rect x="139.6" y="160.0" width="20.7" height="7.5" fill="#d97706" rx="2"><title>PX410 -6.67% 阶段回撤</title></rect><text x="150.0" y="308" font-size="9" text-anchor="end" transform="rotate(-50 150.0 308)" fill="#555">PX410</text><rect x="166.9" y="160.0" width="20.7" height="8.1" fill="#d97706" rx="2"><title>PX411 -7.20% 阶段回撤</title></rect><text x="177.3" y="308" font-size="9" text-anchor="end" transform="rotate(-50 177.3 308)" fill="#555">PX411</text><rect x="194.2" y="160.0" width="20.7" height="130.0" fill="#dc2626" rx="2"><title>PX412 -115.83% 到期未触发</title></rect><text x="204.5" y="308" font-size="9" text-anchor="end" transform="rotate(-50 204.5 308)" fill="#555">PX412</text><rect x="221.5" y="160.0" width="20.7" height="2.7" fill="#d97706" rx="2"><title>PX501 -2.38% 阶段回撤</title></rect><text x="231.8" y="308" font-size="9" text-anchor="end" transform="rotate(-50 231.8 308)" fill="#555">PX501</text><rect x="248.7" y="72.1" width="20.7" height="87.9" fill="#16a34a" rx="2"><title>PX502 78.29% 止盈</title></rect><text x="259.1" y="308" font-size="9" text-anchor="end" transform="rotate(-50 259.1 308)" fill="#555">PX502</text><rect x="276.0" y="53.0" width="20.7" height="107.0" fill="#16a34a" rx="2"><title>PX503 95.32% 止盈</title></rect><text x="286.4" y="308" font-size="9" text-anchor="end" transform="rotate(-50 286.4 308)" fill="#555">PX503</text><rect x="303.3" y="52.1" width="20.7" height="107.9" fill="#16a34a" rx="2"><title>PX504 96.13% 止盈</title></rect><text x="313.6" y="308" font-size="9" text-anchor="end" transform="rotate(-50 313.6 308)" fill="#555">PX504</text><rect x="330.5" y="160.0" width="20.7" height="8.5" fill="#d97706" rx="2"><title>PX505 -7.56% 阶段回撤</title></rect><text x="340.9" y="308" font-size="9" text-anchor="end" transform="rotate(-50 340.9 308)" fill="#555">PX505</text><rect x="357.8" y="160.0" width="20.7" height="18.5" fill="#d97706" rx="2"><title>PX506 -16.49% 阶段回撤</title></rect><text x="368.2" y="308" font-size="9" text-anchor="end" transform="rotate(-50 368.2 308)" fill="#555">PX506</text><rect x="385.1" y="160.0" width="20.7" height="3.6" fill="#d97706" rx="2"><title>PX507 -3.17% 阶段回撤</title></rect><text x="395.5" y="308" font-size="9" text-anchor="end" transform="rotate(-50 395.5 308)" fill="#555">PX507</text><rect x="412.4" y="160.0" width="20.7" height="2.7" fill="#d97706" rx="2"><title>PX508 -2.39% 阶段回撤</title></rect><text x="422.7" y="308" font-size="9" text-anchor="end" transform="rotate(-50 422.7 308)" fill="#555">PX508</text><rect x="439.6" y="160.0" width="20.7" height="0.4" fill="#d97706" rx="2"><title>PX509 -0.37% 阶段回撤</title></rect><text x="450.0" y="308" font-size="9" text-anchor="end" transform="rotate(-50 450.0 308)" fill="#555">PX509</text><rect x="466.9" y="160.0" width="20.7" height="0.0" fill="#65a30d" rx="2"><title>PX510 0.00% 阶段回撤</title></rect><text x="477.3" y="308" font-size="9" text-anchor="end" transform="rotate(-50 477.3 308)" fill="#555">PX510</text><rect x="494.2" y="160.0" width="20.7" height="11.3" fill="#d97706" rx="2"><title>PX511 -10.09% 阶段回撤</title></rect><text x="504.5" y="308" font-size="9" text-anchor="end" transform="rotate(-50 504.5 308)" fill="#555">PX511</text><rect x="521.5" y="160.0" width="20.7" height="9.2" fill="#d97706" rx="2"><title>PX512 -8.21% 阶段回撤</title></rect><text x="531.8" y="308" font-size="9" text-anchor="end" transform="rotate(-50 531.8 308)" fill="#555">PX512</text><rect x="548.7" y="70.0" width="20.7" height="90.0" fill="#16a34a" rx="2"><title>PX601 80.21% 止盈</title></rect><text x="559.1" y="308" font-size="9" text-anchor="end" transform="rotate(-50 559.1 308)" fill="#555">PX601</text><rect x="576.0" y="160.0" width="20.7" height="22.9" fill="#dc2626" rx="2"><title>PX602 -20.36% 阶段回撤</title></rect><text x="586.4" y="308" font-size="9" text-anchor="end" transform="rotate(-50 586.4 308)" fill="#555">PX602</text><rect x="603.3" y="160.0" width="20.7" height="1.8" fill="#d97706" rx="2"><title>PX603 -1.58% 阶段回撤</title></rect><text x="613.6" y="308" font-size="9" text-anchor="end" transform="rotate(-50 613.6 308)" fill="#555">PX603</text><rect x="630.5" y="69.8" width="20.7" height="90.2" fill="#16a34a" rx="2"><title>PX604 80.35% 止盈</title></rect><text x="640.9" y="308" font-size="9" text-anchor="end" transform="rotate(-50 640.9 308)" fill="#555">PX604</text><rect x="657.8" y="159.7" width="20.7" height="0.3" fill="#65a30d" rx="2"><title>PX605 0.26% 阶段回撤</title></rect><text x="668.2" y="308" font-size="9" text-anchor="end" transform="rotate(-50 668.2 308)" fill="#555">PX605</text><rect x="685.1" y="159.7" width="20.7" height="0.3" fill="#65a30d" rx="2"><title>PX606 0.28% 阶段回撤</title></rect><text x="695.5" y="308" font-size="9" text-anchor="end" transform="rotate(-50 695.5 308)" fill="#555">PX606</text><rect x="712.4" y="160.0" width="20.7" height="59.1" fill="#dc2626" rx="2"><title>PX607 -52.68% 止损</title></rect><text x="722.7" y="308" font-size="9" text-anchor="end" transform="rotate(-50 722.7 308)" fill="#555">PX607</text><rect x="739.6" y="159.7" width="20.7" height="0.3" fill="#65a30d" rx="2"><title>PX608 0.31% 阶段回撤</title></rect><text x="750.0" y="308" font-size="9" text-anchor="end" transform="rotate(-50 750.0 308)" fill="#555">PX608</text><rect x="766.9" y="160.0" width="20.7" height="65.9" fill="#dc2626" rx="2"><title>PX609 -58.75% 止损</title></rect><text x="777.3" y="308" font-size="9" text-anchor="end" transform="rotate(-50 777.3 308)" fill="#555">PX609</text><rect x="794.2" y="160.0" width="20.7" height="61.5" fill="#dc2626" rx="2"><title>PX610 -54.83% 止损</title></rect><text x="804.5" y="308" font-size="9" text-anchor="end" transform="rotate(-50 804.5 308)" fill="#555">PX610</text><rect x="821.5" y="160.0" width="20.7" height="7.0" fill="#d97706" rx="2"><title>PX611 -6.23% 阶段回撤</title></rect><text x="831.8" y="308" font-size="9" text-anchor="end" transform="rotate(-50 831.8 308)" fill="#555">PX611</text><rect x="848.7" y="160.0" width="20.7" height="60.3" fill="#dc2626" rx="2"><title>PX612 -53.70% 止损</title></rect><text x="859.1" y="308" font-size="9" text-anchor="end" transform="rotate(-50 859.1 308)" fill="#555">PX612</text><rect x="876.0" y="160.0" width="20.7" height="0.4" fill="#d97706" rx="2"><title>PX701 -0.36% 阶段回撤</title></rect><text x="886.4" y="308" font-size="9" text-anchor="end" transform="rotate(-50 886.4 308)" fill="#555">PX701</text></svg>
+<div style="font-size:13px;color:#475569;margin:16px 0 4px">累计盈亏（点，每组=卖开 C+P 各 1 手；×5=元）：蓝=策略规则平仓，灰=持有到期</div>
+<svg viewBox="0 0 900 220" width="100%" style="max-width:900px"><line x1="36" y1="200.0" x2="880" y2="200.0" stroke="#e2e8f0"/><text x="32" y="203.0" font-size="10" text-anchor="end" fill="#64748b">-10</text><line x1="36" y1="110.0" x2="880" y2="110.0" stroke="#e2e8f0"/><text x="32" y="113.0" font-size="10" text-anchor="end" fill="#64748b">648</text><line x1="36" y1="20.0" x2="880" y2="20.0" stroke="#e2e8f0"/><text x="32" y="23.0" font-size="10" text-anchor="end" fill="#64748b">1306</text><polyline points="40.0,189.3 66.2,190.0 92.5,177.0 118.8,165.6 145.0,166.1 171.2,166.8 197.5,168.0 223.8,190.0 250.0,190.2 276.2,183.3 302.5,168.0 328.8,157.8 355.0,158.4 381.2,160.6 407.5,161.2 433.8,161.5 460.0,161.6 486.2,161.6 512.5,162.3 538.8,163.1 565.0,152.5 591.2,155.6 617.5,155.9 643.8,137.2 670.0,137.1 696.2,137.0 722.5,147.8 748.8,147.7 775.0,159.9 801.2,170.7 827.5,171.9 853.8,185.8 880.0,185.8" fill="none" stroke="#2563eb" stroke-width="2"/><polyline points="40.0,190.8 66.2,189.5 92.5,173.9 118.8,155.4 145.0,149.8 171.2,139.4 197.5,127.9 223.8,149.9 250.0,142.0 276.2,145.9 302.5,129.7 328.8,119.0 355.0,120.0 381.2,121.9 407.5,104.5 433.8,131.1 460.0,118.5 486.2,108.2 512.5,108.3 538.8,108.6 565.0,95.3 591.2,89.1 617.5,71.6 643.8,48.2 670.0,21.4 696.2,30.1 722.5,55.3 748.8,91.7 775.0,125.8 801.2,131.8 827.5,113.0 853.8,131.9 880.0,115.5" fill="none" stroke="#94a3b8" stroke-width="2"/><text x="760" y="14" font-size="11" fill="#2563eb">策略（规则平仓）</text><text x="760" y="28" font-size="11" fill="#64748b">持有到期</text></svg>
+</div>
+
+<h2>七、结论与建议</h2>
+<div class="note">
+<ul>
+<li><b>归零规则形同虚设：</b>PX 期权价格底为 0.5，<code>min==0</code> 不可能触发；历史上 0 次。若希望“一腿归零就止盈落袋”，应把阈值改为 <code>min(prices) &lt;= 0.5</code>（或 ≤1.0）。回测反事实显示改为 ≤0.5 后平均收益 11.23% vs 现行 6.53%，差异来自 3 个触底周期（如 PX405 触底后另一腿先涨后跌，提前平仓会少赚；PX406 触底后回吐到亏损，提前平仓更好）。</li>
+<li><b>阶段回撤是主要退出方式（20/33），且回吐严重：</b>6 个周期曾达到 stage 2（≥30%）却最终在 pct≤0 才平仓，平均实盘估算 2.66%。可考虑把 stage 2 的保底阈值从 0% 提高到 5–10%，或把止盈阈值从 80% 降到 50–60% 以锁定利润。</li>
+<li><b>异常 last 价风险：</b>PX408 中出现 1 手成交把 last 打到 621.5（正常 ~40），策略按 <code>last</code> 判定立即“止损”（规则 pct -367%），但此时按卖一价成交其实是<b>盈利平仓</b>（约 +62.31%）——一次误判把本可止盈/持有的仓位提前平掉。建议风控判断用盘口中间价或剔除异常价，避免假触发。</li>
+<li><b>风控盲区：</b>PX412 的看跌腿连续 4 个交易日 0 成交、<code>last</code> 停在 71，而到期内在价值 300；依赖 <code>last</code> 的风控全程未触发（<code>valid_last</code> 只校验是否有限值，不校验新鲜度），最终持有到期被行权亏损 -115.83%。建议对临近到期持仓增加“按标的价重估 + 到期前强制平仓/移仓”的兜底。</li>
+<li><b>策略 vs 持有到期：</b>持有到期尾部风险大（最差 -184.36%，PX508 持有到期被行权），规则触发平仓最差 -58.75%；但阶段回撤在震荡行情里频繁“先赚后亏”，本样本持有到期平均 21.54%/胜率 60.6% 高于策略的 6.53%/33.3%。</li>
+</ul>
+</div>
+
+</main></body></html>
